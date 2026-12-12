@@ -1,0 +1,27 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # weekly, Monday 06:17 UTC
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: pp/main
+          fetch-depth: 0
+      - name: Rebase pp/main onto the newest upstream tag
+        run: |
+          git config user.name "pp-sync"
+          git config user.email "pp-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/realiti4/claude-swap.git
+          git fetch upstream --tags
+          TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
+          echo "newest upstream tag: $TAG"
+          git rebase "$TAG" || { git rebase --abort; echo "CONFLICT rebasing onto $TAG" >&2; exit 1; }
+          python -m pip install -e . pytest
+          python -m pytest -q
+          git push --force-with-lease origin pp/main
