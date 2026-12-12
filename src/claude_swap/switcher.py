@@ -6057,7 +6057,7 @@ class ClaudeAccountSwitcher:
                     and live_oauth.get("accessToken")
                     and live_oauth.get("refreshToken")
                     and not oauth.is_oauth_token_expired(
-                        live_oauth.get("expiresAt")
+                        live_oauth.get("expiresAt"), oauth.ACTIVE_REFRESH_LEAD_MS
                     )
                 ):
                     # Someone (a live CC) already rotated it — adopt, consume
@@ -6199,7 +6199,8 @@ class ClaudeAccountSwitcher:
                         and not force_refresh
                         and input_oauth
                         and not oauth.is_oauth_token_expired(
-                            input_oauth.get("expiresAt")
+                            input_oauth.get("expiresAt"),
+                            oauth.ACTIVE_REFRESH_LEAD_MS,
                         )
                     ):
                         # The backup already holds a live, non-expired
