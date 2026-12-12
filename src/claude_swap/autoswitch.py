@@ -875,6 +875,10 @@ class AutoSwitchEngine:
     # -- freshening -----------------------------------------------------------
 
     def _freshen_target(self, number: str, email: str) -> str:
+        """Activation-path entry point; see ``_freshen_slot``."""
+        return self._freshen_slot(number, email)
+
+    def _freshen_slot(self, number: str, email: str) -> str:
         """Ensure a candidate's stored token outlives Claude Code's 5-min
         refresh buffer before it gets activated.
 
@@ -994,6 +998,10 @@ class AutoSwitchEngine:
         """Evaluate once: poll usage, maybe switch. Never raises."""
         try:
             outcome = self._tick_inner()
+            # Decoupled from the usage poll and from UsageStore backoff (#415):
+            # a usage endpoint answering 429/403 must not starve an idle slot's
+            # refresh until its token, and then its lineage, dies.
+            self._refresh_idle_slots()
             self._persist_health_counters(self._health_account)
             return outcome
         except ClaudeSwitchError as e:
@@ -1143,13 +1151,16 @@ class AutoSwitchEngine:
             return
         self._mutate_state(store)
 
-    def _refresh_idle_slots(self, active: str, quarantined: set[str]) -> None:
+    def _refresh_idle_slots(self) -> None:
         """Refresh every idle slot whose access token is near expiry.
+
+        Runs after the tick's own decisions (see ``tick``), so it neither
+        reorders the tick's clock reads nor races a switch it is about to make.
 
         Independent of the usage poll and of ``UsageStore`` backoff, so a
         usage endpoint that keeps answering 429/403 cannot starve an idle
         slot's refresh until the token (and eventually the lineage) dies.
-        Goes through ``_freshen_target`` and therefore through the consume
+        Goes through ``_freshen_slot`` and therefore through the consume
         gate: per-slot lock, locked re-read, fingerprint CAS. Slots outside
         the freshen buffer cost one credential read and no network call.
         Never raises; a failure leaves the slot for the next tick.
@@ -1158,6 +1169,13 @@ class AutoSwitchEngine:
             return
         try:
             numbers = list(self.switcher.switchable_account_numbers())
+            active = self.switcher.current_account_number()
+            state = self._read_state()
+            quarantined = set(
+                state.get("quarantine", {})
+                if isinstance(state.get("quarantine"), dict)
+                else {}
+            )
         except Exception as e:  # pragma: no cover - safety net
             _logger.debug("idle refresh: cannot list slots: %r", e)
             return
@@ -1168,7 +1186,7 @@ class AutoSwitchEngine:
                 email = self.switcher.account_email(number)
                 if not email:
                     continue
-                status = self._freshen_target(number, email)
+                status = self._freshen_slot(number, email)
             except Exception as e:  # never let idle upkeep break a tick
                 _logger.debug("idle refresh failed for account %s: %r", number, e)
                 continue
@@ -1243,10 +1261,6 @@ class AutoSwitchEngine:
         # Cadence follows the same snapshot, and does so BEFORE collection is
         # planned below — see `_refresh_poll_policy_inputs`.
         self._refresh_poll_policy_inputs(thresholds)
-        # Idle slots are kept fresh here, NOT via the usage poll: a usage
-        # endpoint answering 429/403 puts a slot into store backoff, and the
-        # only other idle refresh is the 401 fallback behind that poll.
-        self._refresh_idle_slots(current, quarantined)
         entries, usage, headroom = self._collect_scheduled_usage(
             current,
             quarantined,
