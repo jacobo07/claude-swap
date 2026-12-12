@@ -1143,6 +1143,40 @@ class AutoSwitchEngine:
             return
         self._mutate_state(store)
 
+    def _refresh_idle_slots(self, active: str, quarantined: set[str]) -> None:
+        """Refresh every idle slot whose access token is near expiry.
+
+        Independent of the usage poll and of ``UsageStore`` backoff, so a
+        usage endpoint that keeps answering 429/403 cannot starve an idle
+        slot's refresh until the token (and eventually the lineage) dies.
+        Goes through ``_freshen_target`` and therefore through the consume
+        gate: per-slot lock, locked re-read, fingerprint CAS. Slots outside
+        the freshen buffer cost one credential read and no network call.
+        Never raises; a failure leaves the slot for the next tick.
+        """
+        if self.dry_run:
+            return
+        try:
+            numbers = list(self.switcher.switchable_account_numbers())
+        except Exception as e:  # pragma: no cover - safety net
+            _logger.debug("idle refresh: cannot list slots: %r", e)
+            return
+        for number in numbers:
+            if number == active or number in quarantined:
+                continue
+            try:
+                email = self.switcher.account_email(number)
+                if not email:
+                    continue
+                status = self._freshen_target(number, email)
+            except Exception as e:  # never let idle upkeep break a tick
+                _logger.debug("idle refresh failed for account %s: %r", number, e)
+                continue
+            if status not in ("ok", "skip-live-session", "skip-live-login"):
+                _logger.info(
+                    "idle refresh for account %s ended with %s", number, status
+                )
+
     def _tick_inner(self) -> TickOutcome:
         self._sleep_until_ts = None
         self._blocked_wait_long = False
@@ -1209,6 +1243,10 @@ class AutoSwitchEngine:
         # Cadence follows the same snapshot, and does so BEFORE collection is
         # planned below — see `_refresh_poll_policy_inputs`.
         self._refresh_poll_policy_inputs(thresholds)
+        # Idle slots are kept fresh here, NOT via the usage poll: a usage
+        # endpoint answering 429/403 puts a slot into store backoff, and the
+        # only other idle refresh is the 401 fallback behind that poll.
+        self._refresh_idle_slots(current, quarantined)
         entries, usage, headroom = self._collect_scheduled_usage(
             current,
             quarantined,
