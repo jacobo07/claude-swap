@@ -5854,7 +5854,9 @@ class ClaudeAccountSwitcher:
         # so this path could take it, read the same lineage and POST it too —
         # one wins, the loser gets invalid_grant and strikes a live account.
         force_refresh: FetchRecord | None = None
-        if not oauth.is_oauth_token_expired(oauth_data.get("expiresAt")):
+        if not oauth.is_oauth_token_expired(
+            oauth_data.get("expiresAt"), oauth.ACTIVE_REFRESH_LEAD_MS
+        ):
             outcome = oauth.try_fetch_usage_for_account(
                 account_num, email, creds, is_active=True,
                 **self._probe_options(last_usage),

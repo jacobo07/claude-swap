@@ -22,6 +22,12 @@ from claude_swap.printer import warning as print_warning
 
 OAUTH_BETA_HEADER = "oauth-2025-04-20"
 OAUTH_EXPIRY_BUFFER_MS = 5 * 60 * 1000
+# How far ahead of expiry cswap renews the ACTIVE login itself. It must exceed
+# the 5 minute buffer Claude Code (and every session sharing the login) uses,
+# or all of them reach the refresh window at once and replay one single-use
+# refresh token (#510). Renewal runs under the existing consume/account/Claude
+# credential locks and re-reads the credential first, so it is single-flight.
+ACTIVE_REFRESH_LEAD_MS = 15 * 60 * 1000
 OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
@@ -305,13 +311,15 @@ def login_expiry_clock(expires_at: float, now: float | None = None) -> str:
     return reset_clock_string(datetime.fromtimestamp(expires_at, tz=timezone.utc), now_utc)
 
 
-def is_oauth_token_expired(expires_at: object) -> bool:
-    """Return whether an OAuth token is expired or about to expire."""
+def is_oauth_token_expired(
+    expires_at: object, buffer_ms: int = OAUTH_EXPIRY_BUFFER_MS
+) -> bool:
+    """Return whether an OAuth token is expired or within ``buffer_ms`` of expiry."""
     if not isinstance(expires_at, (int, float)):
         return False
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    return now_ms + OAUTH_EXPIRY_BUFFER_MS >= int(expires_at)
+    return now_ms + buffer_ms >= int(expires_at)
 
 
 @dataclass(frozen=True)
