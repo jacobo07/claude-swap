@@ -22,6 +22,17 @@ jobs:
           TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
           echo "newest upstream tag: $TAG"
           git rebase "$TAG" || { git rebase --abort; echo "CONFLICT rebasing onto $TAG" >&2; exit 1; }
-          python -m pip install -e . pytest
-          python -m pytest -q
-          git push --force-with-lease origin pp/main
+      # Same install and test command as upstream's ci.yml: pyproject's addopts
+      # need pytest-xdist from the dev group, which a bare `pip install pytest`
+      # leaves out (the first dispatched run failed on `-n`).
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Run tests
+        timeout-minutes: 15
+        run: uv run pytest -o faulthandler_timeout=600
+      - name: Publish the rebased pp/main
+        run: git push --force-with-lease origin pp/main
